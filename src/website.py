@@ -231,9 +231,20 @@ class WebsiteFinder:
                     buf += chunk
                     if len(buf) >= PAGE_CAP:
                         break
-                return _Page(r.status_code, r.url, buf[:PAGE_CAP].decode(r.encoding or 'utf-8', errors='replace'))
+                page = _Page(r.status_code, r.url, buf[:PAGE_CAP].decode(r.encoding or 'utf-8', errors='replace'))
         except (httpx.HTTPError, LookupError):
             return None
+        if page.status_code in (403, 429, 503) and _CffiSession is not None:
+            # Bot walls (Cloudflare etc.) often refuse the python TLS fingerprint but serve a browser one.
+            try:
+                sc = await self._search_client()
+                self.requests += 1
+                r2 = await sc.get(url, allow_redirects=True)
+                if r2.status_code < 400:
+                    return _Page(r2.status_code, r2.url, r2.text[:PAGE_CAP])
+            except Exception:  # noqa: BLE001
+                pass
+        return page
 
     async def _search_client(self, rewarm: bool = False) -> httpx.AsyncClient:
         async with self._warm_lock:
