@@ -37,3 +37,32 @@ def test_name_on_page():
     html = '<html><title>Stan&#039;s Heating, Air &amp; Plumbing | Austin</title><body>Call us</body></html>'
     assert page_has_name(html, "Stan's Heating, Air, Plumbing & Electrical", 'stansac.com')
     assert not page_has_name(html, "Stan's Heating, Air, Plumbing & Electrical", 'heatingpros.com')
+
+
+def test_search_uses_browser_tls_fingerprint():
+    import asyncio
+    from src import website as W
+    assert W._CffiSession is not None, 'curl_cffi missing: Yahoo/DDG answer 500/202 to the python TLS fingerprint'
+
+    async def go():
+        f = W.WebsiteFinder()
+        f._warmed = 99  # no network: only check the client type
+        f._sc = None
+        W_get = f._get
+        async def fake_get(c, url):
+            return None
+        f._get = fake_get
+        orig = W._CffiSession.get
+        async def fake_warm(self, url, **kw):
+            raise RuntimeError('offline')
+        W._CffiSession.get = fake_warm
+        try:
+            c = await f._search_client()
+            assert isinstance(c, W._CffiSession)
+            urls, src = await f.search(None, 'x')
+            assert (urls, src) == ([], None)
+            assert set(k.split(':')[0] for k in f.engine_status) == {'yahoo', 'duckduckgo', 'ddglite', 'bing'}
+        finally:
+            W._CffiSession.get = orig
+            await f.close()
+    asyncio.run(go())

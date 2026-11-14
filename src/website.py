@@ -1,8 +1,10 @@
 """Website lookup for LSA providers (the LSA list has no website field).
 
 Strategy (no proxy, no paid API, ~2-3 plain HTTP requests per provider):
-1. Web search (Yahoo HTML first; Bing and DuckDuckGo Lite as fallbacks) for `<name> <city>`, then `<name> <phone>`.
-   Probe 2026-10-26 on Apify US datacenter: Yahoo returned the own site in the top 3 for 13/15 LSA pros; Bing 3/15.
+1. Web search (Yahoo HTML first; DuckDuckGo HTML, DuckDuckGo Lite and Bing as fallbacks) for `<name> <city>`,
+   then `<name> <phone>`. Probe 2026-10-26 on Apify US datacenter: Yahoo returned the own site in the top 3 for 13/15
+   LSA pros; Bing 3/15. 2026-11-14: Yahoo and DuckDuckGo answer 500/202 to the python TLS fingerprint (httpx) but 200
+   to a browser TLS fingerprint, so search requests go through curl_cffi with Chrome impersonation.
 2. Take the first organic results whose domain is not a directory / social / review site.
 3. Verify the candidate: fetch its homepage and look for the provider's phone number (strong match),
    else accept only if the domain clearly contains the business name (name match).
@@ -20,10 +22,16 @@ from typing import Any
 
 import httpx
 
+try:  # browser TLS fingerprint for search engines (Yahoo/DDG refuse the python one)
+    from curl_cffi.requests import AsyncSession as _CffiSession
+except ImportError:  # pragma: no cover
+    _CffiSession = None
+
 from .lsa import UA
 
 SEARCH_HEADERS = {'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9',
                   'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'}
+CFFI_HEADERS = {'Accept-Language': 'en-US,en;q=0.9'}  # curl_cffi sets a matching Chrome UA + client hints itself
 DIRECTORY = (
     'yelp.', 'bbb.org', 'yellowpages.', 'superpages.', 'facebook.', 'instagram.', 'linkedin.', 'twitter.', 'x.com',
     'youtube.', 'tiktok.', 'pinterest.', 'nextdoor.', 'angi.com', 'angieslist.', 'homeadvisor.', 'thumbtack.',
@@ -200,12 +208,12 @@ class WebsiteFinder:
         self.engine_status: dict[str, int] = {}
         self._pc: httpx.AsyncClient | None = None  # shared client for candidate homepages
 
-    async def _get(self, c: httpx.AsyncClient, url: str) -> httpx.Response | None:
+    async def _get(self, c: Any, url: str) -> Any:
         try:
             r = await c.get(url)
             self.requests += 1
             return r
-        except httpx.HTTPError:
+        except Exception:  # noqa: BLE001 - httpx or curl_cffi network error
             self.requests += 1
             return None
 
@@ -231,19 +239,26 @@ class WebsiteFinder:
         async with self._warm_lock:
             if self._sc is None or (rewarm and self._warmed < 4):
                 if self._sc is not None:
-                    await self._sc.aclose()
-                self._sc = httpx.AsyncClient(headers=SEARCH_HEADERS, timeout=self.timeout, follow_redirects=True)
+                    try:
+                        await (self._sc.close() if _CffiSession is not None and isinstance(self._sc, _CffiSession) else self._sc.aclose())
+                    except Exception:  # noqa: BLE001
+                        pass
+                if _CffiSession is not None:
+                    self._sc = _CffiSession(impersonate='chrome', headers=CFFI_HEADERS, timeout=self.timeout,
+                                            allow_redirects=True, max_clients=8)
+                else:
+                    self._sc = httpx.AsyncClient(headers=SEARCH_HEADERS, timeout=self.timeout, follow_redirects=True)
                 try:
                     await self._sc.get('https://search.yahoo.com/')  # sets A1/A3 cookies
                     self.requests += 1
-                except httpx.HTTPError:
+                except Exception:  # noqa: BLE001
                     pass
                 self._warmed += 1
             return self._sc
 
     async def close(self) -> None:
         if self._sc is not None:
-            await self._sc.aclose()
+            await (self._sc.close() if _CffiSession is not None and isinstance(self._sc, _CffiSession) else self._sc.aclose())
         if self._pc is not None:
             await self._pc.aclose()
 
@@ -251,8 +266,9 @@ class WebsiteFinder:
         c = await self._search_client()
         engines = [
             ('yahoo', 'https://search.yahoo.com/search?' + urllib.parse.urlencode({'p': q, 'ei': 'UTF-8', 'fr': 'yfp-t'}), parse_generic),
+            ('duckduckgo', 'https://html.duckduckgo.com/html/?' + urllib.parse.urlencode({'q': q}), parse_ddg),
+            ('ddglite', 'https://lite.duckduckgo.com/lite/?' + urllib.parse.urlencode({'q': q}), parse_generic),
             ('bing', 'https://www.bing.com/search?' + urllib.parse.urlencode({'q': q, 'setlang': 'en', 'cc': 'us'}), parse_bing),
-            ('duckduckgo', 'https://lite.duckduckgo.com/lite/?' + urllib.parse.urlencode({'q': q}), parse_generic),
         ]
         for name, url, parser in engines:
             if self.strikes.get(name, 0) >= 8:
@@ -269,7 +285,7 @@ class WebsiteFinder:
                     self.strikes[name] = 0
                     res = [u for u in parser(r.text) if name not in (domain_of(u) or '')]
                     if candidates(res):
-                        return res, name
+                        return res, ('duckduckgo' if name == 'ddglite' else name)
                     break
                 self.strikes[name] = self.strikes.get(name, 0) + 1
                 if self.strikes[name] >= 8:
