@@ -1,0 +1,17 @@
+{
+ "id": "L1",
+ "slug": "plumbers-austin-local-services-ads",
+ "title": "Plumbers running Google Local Services Ads in Austin, TX",
+ "seoTitle": "Austin Plumbers on Google Local Services Ads: Lead List",
+ "seoDescription": "List plumbers paying for Google Local Services Ads in Austin 78701 with website, phone, rating, reviews and years in business. About $0.09 per run.",
+ "description": "Every plumber Google shows in the Local Services Ads box for downtown Austin (78701), with website, phone, rating and reviews. Swap in your own trade and ZIPs.",
+ "input": {
+  "services": [
+   "plumber"
+  ],
+  "locations": [
+   "78701"
+  ],
+  "maxProvidersPerSearch": 20
+ }
+}

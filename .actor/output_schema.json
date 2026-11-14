@@ -1,0 +1,19 @@
+{
+  "actorOutputSchemaVersion": 1,
+  "title": "Local Services Ads providers",
+  "description": "One dataset item per provider, plus a run summary.",
+  "properties": {
+    "overview": {
+      "type": "string",
+      "title": "Providers",
+      "description": "Name, rating, reviews, years in business, phone, website, badge.",
+      "template": "{{links.apiDefaultDatasetUrl}}/items?view=overview"
+    },
+    "summary": {
+      "type": "string",
+      "title": "Summary",
+      "description": "Searches run, providers found, duplicates skipped.",
+      "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/SUMMARY"
+    }
+  }
+}

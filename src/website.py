@@ -1,0 +1,305 @@
+"""Website lookup for LSA providers (the LSA list has no website field).
+
+Strategy (no proxy, no paid API, ~2-3 plain HTTP requests per provider):
+1. Web search (Yahoo HTML first; Bing and DuckDuckGo Lite as fallbacks) for `<name> <city>`, then `<name> <phone>`.
+   Probe 2026-10-26 on Apify US datacenter: Yahoo returned the own site in the top 3 for 13/15 LSA pros; Bing 3/15.
+2. Take the first organic results whose domain is not a directory / social / review site.
+3. Verify the candidate: fetch its homepage and look for the provider's phone number (strong match),
+   else accept only if the domain clearly contains the business name (name match).
+Anything uncertain -> website stays null (never guessed). Failures never fail the run.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import html as _html
+import re
+import urllib.parse
+from typing import Any
+
+import httpx
+
+from .lsa import UA
+
+SEARCH_HEADERS = {'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9',
+                  'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'}
+DIRECTORY = (
+    'yelp.', 'bbb.org', 'yellowpages.', 'superpages.', 'facebook.', 'instagram.', 'linkedin.', 'twitter.', 'x.com',
+    'youtube.', 'tiktok.', 'pinterest.', 'nextdoor.', 'angi.com', 'angieslist.', 'homeadvisor.', 'thumbtack.',
+    'houzz.', 'porch.com', 'chamberofcommerce.', 'mapquest.', 'manta.', 'buildzoom.', 'bizapedia.', 'opencorporates.',
+    'dnb.com', 'zoominfo.', 'findglocal.', 'birdeye.', 'trustpilot.', 'expertise.com', 'threebestrated.', 'networx.',
+    'google.', 'bing.', 'duckduckgo.', 'microsoft.', 'apple.com', 'wikipedia.', 'reddit.', 'quora.', 'indeed.',
+    'glassdoor.', 'craigslist.', 'loc8nearme.', 'cylex', 'hotfrog.', 'brownbook.', 'ezlocal.', 'merchantcircle.',
+    'citysearch.', 'local.com', 'showmelocal.', 'n49.', 'alignable.', 'yahoo.', 'avvo.', 'justia.', 'findlaw.',
+    'lawyers.com', 'martindale.', 'superlawyers.', 'healthgrades.', 'zocdoc.', 'vitals.', 'webmd.', 'austin.com',
+    'nerdwallet.', 'forbes.', 'angi.', 'fixr.', 'homeguide.', 'bark.com', 'procore.', 'clutch.co', 'upcity.',
+    'yimg.com', 'yahoo.com', 'here.com', 'allbiz.', 'bestpickreports.', 'rooflists.', 'wheree.', '2findlocal.', 'roof.info',
+    'projectmapit.', 'bizarchive.', 'prospeo.', 'cybo.', 'united-local.', 'electricianslist.', 'hireelectrical.',
+    'citysquares.', 'bestprosintown.', 'austintoprated.', 'thetexasplumbingdirectory.', 'home8.', 'agreatertown.',
+    'rooferssearch.', 'owenscorning.', 'certainteed.', 'gaf.com', 'torproject.', 'merriam-webster.', 'cambridge.org',
+    'dictionary.', 'britannica.', 'wikihow.', 'yellowbook.', 'whitepages.', 'spokeo.', 'bizjournals.', 'opengovus.',
+)
+STOP = {'the', 'and', 'inc', 'llc', 'co', 'company', 'services', 'service', 'of', 'a', 'pllc', 'pc', 'ltd', 'corp',
+        'air', 'plumbing', 'conditioning', 'electrical', 'heating', 'cooling', 'roofing', 'law', 'firm', 'group',
+        'pros', 'pro', 'home', 'repair', 'hvac', 'electric', 'plumber', 'roofers', 'attorneys', 'lawyers', 'dental'}
+
+
+def domain_of(url: str | None) -> str | None:
+    try:
+        h = urllib.parse.urlparse(url if '//' in str(url) else f'http://{url}').hostname or ''
+    except ValueError:
+        return None
+    h = h.lower()
+    return h[4:] if h.startswith('www.') else (h or None)
+
+
+def is_directory(dom: str | None) -> bool:
+    if not dom:
+        return True
+    ldom = '.' + dom
+    return any(('.' + d) in ldom for d in DIRECTORY) or dom.endswith(('.gov', '.edu'))
+
+
+def phone_digits(p: str | None) -> str | None:
+    d = re.sub(r'\D', '', p or '')
+    if len(d) == 11 and d.startswith('1'):
+        d = d[1:]
+    return d if len(d) == 10 else None
+
+
+def name_tokens(name: str) -> list[str]:
+    toks = [t for t in re.findall(r'[a-z0-9]+', name.lower().replace("'", '')) if len(t) >= 3 and t not in STOP]
+    return toks
+
+
+def name_in_domain(name: str, dom: str) -> bool:
+    """Strict: the domain label must contain the first two words of the name (e.g. radiantplumbing, rotorooter),
+    or equal all distinctive words joined. Anything weaker needs the phone check instead."""
+    core = re.sub(r'[^a-z0-9]', '', dom.split('.')[-2] if dom.count('.') >= 1 else dom)
+    words = [w for w in re.findall(r'[a-z0-9]+', name.lower().replace("'", '')) if w not in {'the', 'and', 'a', 'of'}]
+    if not words or not core:
+        return False
+    if len(words) >= 2 and len(words[0] + words[1]) >= 7 and (words[0] + words[1]) in core:
+        return True
+    toks = name_tokens(name)
+    return len(toks) >= 2 and core == ''.join(toks)
+
+
+def _bing_target(href: str) -> str | None:
+    href = _html.unescape(href)
+    if 'bing.com/ck/a' not in href:
+        return href if href.startswith('http') else None
+    u = urllib.parse.parse_qs(urllib.parse.urlparse(href).query).get('u', [''])[0]
+    if u.startswith('a1'):
+        s = u[2:]
+        try:
+            return base64.urlsafe_b64decode(s + '=' * (-len(s) % 4)).decode('utf-8', 'ignore')
+        except (ValueError, UnicodeDecodeError):
+            return None
+    return None
+
+
+def parse_bing(t: str) -> list[str]:
+    out = []
+    for b in t.split('<li class="b_algo"')[1:]:
+        m = re.search(r'<h2[^>]*>\s*<a[^>]+href="([^"]+)"', b)
+        u = _bing_target(m.group(1)) if m else None
+        if not u:
+            c = re.search(r'<cite>(.*?)</cite>', b, re.S)
+            if c:
+                u = _html.unescape(re.sub('<[^>]+>', '', c.group(1))).split(' ›')[0].strip()
+        if u:
+            out.append(u)
+    return out
+
+
+def parse_generic(t: str) -> list[str]:
+    """Result links from Yahoo (/RU=<url>/ redirects) or DuckDuckGo Lite (uddg=) pages, in page order."""
+    out = []
+    for m in re.finditer(r'href="([^"]+)"', t):
+        u = _html.unescape(m.group(1))
+        mm = re.search(r'/RU=([^/]+)/', u)
+        if mm:
+            u = urllib.parse.unquote(mm.group(1))
+        elif 'uddg=' in u:
+            u = urllib.parse.parse_qs(urllib.parse.urlparse(u).query).get('uddg', [u])[0]
+        if u.startswith('http'):
+            out.append(u)
+    return out
+
+
+def parse_ddg(t: str) -> list[str]:
+    out = []
+    for m in re.finditer(r'class="result__a" href="([^"]+)"', t):
+        h = _html.unescape(m.group(1))
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(h).query).get('uddg')
+        u = q[0] if q else (h if h.startswith('http') else None)
+        if u and 'duckduckgo.com/y.js' not in u:
+            out.append(u)
+    return out
+
+
+def candidates(urls: list[str], limit: int = 3) -> list[str]:
+    seen, out = set(), []
+    for u in urls:
+        d = domain_of(u)
+        if is_directory(d) or d in seen:
+            continue
+        seen.add(d)
+        out.append(d)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _flat(s: str) -> str:
+    return re.sub(r'[^a-z0-9]', '', _html.unescape(s).lower().replace("'", '').replace('&#039;', ''))
+
+
+def page_has_name(text: str, name: str, dom: str) -> bool:
+    """Homepage shows the business name (first two words, e.g. "Stan's Heating") and the domain starts like the name."""
+    words = [w for w in re.findall(r'[a-z0-9]+', name.lower().replace("'", '')) if w not in {'the', 'a', 'of'}]
+    if len(words) < 2:
+        return False
+    key = words[0] + words[1]
+    core = re.sub(r'[^a-z0-9]', '', dom.split('.')[-2] if '.' in dom else dom)
+    if len(key) < 7 or not core.startswith(words[0][:3]):
+        return False
+    t = re.sub(r'<(script|style)[^>]*>.*?</\1>', ' ', text[:800000], flags=re.S | re.I)
+    return key in _flat(re.sub(r'<[^>]+>', ' ', t))
+
+
+def page_has_phone(text: str, digits: str) -> bool:
+    flat = re.sub(r'\D+', '', text)  # \D+ (not \D): same result, about 5x less CPU on big pages
+    return digits in flat
+
+
+PAGE_CAP = 800_000
+
+
+class _Page:
+    __slots__ = ('status_code', 'url', 'text')
+
+    def __init__(self, status_code: int, url: Any, text: str) -> None:
+        self.status_code, self.url, self.text = status_code, url, text
+
+
+class WebsiteFinder:
+    def __init__(self, timeout: float = 12) -> None:  # fail fast on slow sites (was 20 s)
+        self.timeout = timeout
+        self.requests = 0
+        self.strikes: dict[str, int] = {}
+        self._sc: httpx.AsyncClient | None = None  # shared search client: Yahoo answers 500 to cookie-less hits
+        self._warm_lock = asyncio.Lock()
+        self._warmed = 0
+        self.engine_status: dict[str, int] = {}
+        self._pc: httpx.AsyncClient | None = None  # shared client for candidate homepages
+
+    async def _get(self, c: httpx.AsyncClient, url: str) -> httpx.Response | None:
+        try:
+            r = await c.get(url)
+            self.requests += 1
+            return r
+        except httpx.HTTPError:
+            self.requests += 1
+            return None
+
+    async def _get_page(self, url: str) -> '_Page | None':
+        """Candidate homepage: shared client (one TLS context for the whole run, not one per lookup) and at most
+        PAGE_CAP bytes read, which is all the phone / name checks look at. Keeps 256 MB runs from running out of memory."""
+        if self._pc is None:
+            self._pc = httpx.AsyncClient(headers={'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9'}, timeout=self.timeout,
+                                         follow_redirects=True, limits=httpx.Limits(max_connections=24, max_keepalive_connections=8))
+        self.requests += 1
+        try:
+            async with self._pc.stream('GET', url) as r:
+                buf = bytearray()
+                async for chunk in r.aiter_bytes():
+                    buf += chunk
+                    if len(buf) >= PAGE_CAP:
+                        break
+                return _Page(r.status_code, r.url, buf[:PAGE_CAP].decode(r.encoding or 'utf-8', errors='replace'))
+        except (httpx.HTTPError, LookupError):
+            return None
+
+    async def _search_client(self, rewarm: bool = False) -> httpx.AsyncClient:
+        async with self._warm_lock:
+            if self._sc is None or (rewarm and self._warmed < 4):
+                if self._sc is not None:
+                    await self._sc.aclose()
+                self._sc = httpx.AsyncClient(headers=SEARCH_HEADERS, timeout=self.timeout, follow_redirects=True)
+                try:
+                    await self._sc.get('https://search.yahoo.com/')  # sets A1/A3 cookies
+                    self.requests += 1
+                except httpx.HTTPError:
+                    pass
+                self._warmed += 1
+            return self._sc
+
+    async def close(self) -> None:
+        if self._sc is not None:
+            await self._sc.aclose()
+        if self._pc is not None:
+            await self._pc.aclose()
+
+    async def search(self, _c: httpx.AsyncClient, q: str) -> tuple[list[str], str | None]:
+        c = await self._search_client()
+        engines = [
+            ('yahoo', 'https://search.yahoo.com/search?' + urllib.parse.urlencode({'p': q, 'ei': 'UTF-8', 'fr': 'yfp-t'}), parse_generic),
+            ('bing', 'https://www.bing.com/search?' + urllib.parse.urlencode({'q': q, 'setlang': 'en', 'cc': 'us'}), parse_bing),
+            ('duckduckgo', 'https://lite.duckduckgo.com/lite/?' + urllib.parse.urlencode({'q': q}), parse_generic),
+        ]
+        for name, url, parser in engines:
+            if self.strikes.get(name, 0) >= 8:  # engine keeps refusing this run: stop wasting requests on it
+                continue
+            for attempt in range(3):
+                r = await self._get(c, url)
+                sk = f"{name}:{r.status_code if r is not None else 'ERR'}"
+                self.engine_status[sk] = self.engine_status.get(sk, 0) + 1
+                if r is not None and r.status_code == 200:
+                    self.strikes[name] = 0
+                    res = [u for u in parser(r.text) if name not in (domain_of(u) or '')]
+                    if candidates(res):
+                        return res, name
+                    break
+                self.strikes[name] = self.strikes.get(name, 0) + 1
+                if r is None or r.status_code < 500 or attempt == 2:
+                    break
+                await asyncio.sleep(1 + 2 * attempt)
+                if name == 'yahoo':
+                    c = await self._search_client(rewarm=True)
+        return [], None
+
+    async def find(self, name: str, phone: str | None, city: str | None) -> dict[str, Any]:
+        """Returns website fields. Never raises."""
+        res: dict[str, Any] = {'website': None, 'domain': None, 'websiteMatch': None, 'websiteSource': None}
+        digits = phone_digits(phone)
+        fmt = f'({digits[:3]}) {digits[3:6]}-{digits[6:]}' if digits else ''
+        try:
+            c = None  # search uses the shared search client, candidates the shared page client
+            tried: set[str] = set()
+            for q in [f'{name} {city or ""}'.strip()] + ([f'{name} {fmt}'] if fmt else []):
+                urls, src = await self.search(c, q)
+                doms = [d for d in candidates(urls) if d not in tried]
+                tried.update(doms)
+                # fetch the (up to 3) candidate homepages in parallel, then decide in search-rank order as before
+                resps = await asyncio.gather(*(self._get_page(f'https://{d}/') for d in doms))
+                for dom, r in zip(doms, resps):
+                    by_name = name_in_domain(name, dom)
+                    ok = r is not None and r.status_code < 400
+                    final = str(r.url) if ok else f'https://{dom}/'
+                    if ok and ('suspendedpage' in final or 'cgi-sys' in final):
+                        continue
+                    _pu = urllib.parse.urlparse(final)
+                    final = f'{_pu.scheme}://{_pu.netloc}/' if _pu.netloc else f'https://{dom}/'
+                    if ok and is_directory(domain_of(final)):
+                        continue
+                    if ok and digits and page_has_phone(r.text[:600000], digits):
+                        return {'website': final, 'domain': domain_of(final), 'websiteMatch': 'phone', 'websiteSource': src}
+                    if ok and page_has_name(r.text, name, domain_of(final) or dom):
+                        return {'website': final, 'domain': domain_of(final), 'websiteMatch': 'nameOnPage', 'websiteSource': src}
+                    if by_name:
+                        return {'website': final, 'domain': domain_of(final), 'websiteMatch': 'name', 'websiteSource': src}
+        except Exception:  # noqa: BLE001 - lookup must never fail the run
+            pass
+        return res

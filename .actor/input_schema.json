@@ -1,0 +1,95 @@
+{
+  "title": "Google Local Services Ads Scraper input",
+  "type": "object",
+  "schemaVersion": 1,
+  "properties": {
+    "services": {
+      "title": "Services (trades)",
+      "type": "array",
+      "description": "What customers search for, one per line: plumber, roofer, electrician, HVAC, personal injury lawyer, dentist, locksmith, pest control\u2026",
+      "editor": "stringList",
+      "prefill": [
+        "plumber"
+      ]
+    },
+    "locations": {
+      "title": "Locations (US ZIP codes or cities)",
+      "type": "array",
+      "description": "One per line, e.g. 78701 or Austin, TX. Every service is searched in every location (1 search each). Google Local Services Ads are mainly US/Canada.",
+      "editor": "stringList",
+      "prefill": [
+        "78701"
+      ]
+    },
+    "maxProvidersPerSearch": {
+      "title": "Max providers per search",
+      "type": "integer",
+      "description": "Google shows up to about 20 Local Services Ads per service + location. Lower it for a cheap test.",
+      "minimum": 1,
+      "maximum": 20,
+      "default": 20,
+      "prefill": 5
+    },
+    "maxProviders": {
+      "title": "Max providers in total (optional)",
+      "type": "integer",
+      "description": "Hard cap for the whole run (after de-duplication). 0 or empty = no cap besides the run's max charge.",
+      "minimum": 0
+    },
+    "findWebsites": {
+      "title": "Find each provider's website",
+      "type": "boolean",
+      "description": "LSA listings have no website field. When on, each provider is looked up with a quick web search (name + phone + city) and the site is kept only if its homepage shows the same phone number or the domain clearly matches the business name. Not found = empty website (never guessed). Adds ~2-4 s per provider, no extra charge.",
+      "default": true
+    },
+    "maxWebsiteLookups": {
+      "title": "Max website lookups per run",
+      "type": "integer",
+      "description": "Caps lookup work on big runs. Providers beyond this cap are still returned (website empty).",
+      "minimum": 0,
+      "maximum": 1000,
+      "default": 200
+    },
+    "dedupe": {
+      "title": "Skip duplicates across searches",
+      "type": "boolean",
+      "description": "The same pro often appears in nearby ZIPs. Duplicates are skipped and not charged.",
+      "default": true
+    },
+    "includeHours": {
+      "title": "Include weekly opening hours",
+      "type": "boolean",
+      "description": "Adds a 7-day hours array to each provider.",
+      "default": false
+    },
+    "language": {
+      "title": "Language",
+      "type": "string",
+      "description": "Google interface language (hl), e.g. en-US or es-US.",
+      "editor": "textfield",
+      "default": "en-US",
+      "sectionCaption": "Advanced"
+    },
+    "country": {
+      "title": "Country",
+      "type": "string",
+      "description": "Google country (gl). LSA results are best in us; ca also works in some trades.",
+      "editor": "textfield",
+      "default": "us"
+    },
+    "maxConcurrency": {
+      "title": "Parallel searches",
+      "type": "integer",
+      "description": "Searches run in parallel. Keep low (3) to avoid Google rate limits.",
+      "minimum": 1,
+      "maximum": 10,
+      "default": 3
+    },
+    "proxyConfiguration": {
+      "title": "Proxy (optional)",
+      "type": "object",
+      "description": "Leave empty (recommended: direct US requests work). If Google rate-limits you, use RESIDENTIAL with country US.",
+      "editor": "proxy"
+    }
+  }
+}

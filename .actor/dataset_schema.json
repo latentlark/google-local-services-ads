@@ -1,0 +1,340 @@
+{
+  "actorSpecification": 1,
+  "fields": {
+    "type": "object",
+    "properties": {
+      "rowType": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "service": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "location": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "query": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "position": {
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "name": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "category": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "serviceArea": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "rating": {
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "reviewCount": {
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "yearsInBusiness": {
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "inBusinessSince": {
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "phone": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "badge": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "badgeCode": {
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "isSponsored": {
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "openNow": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "profileUrl": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "photoUrl": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "lsaCid": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "searchUrl": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "error": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "scrapedAt": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "website": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "domain": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "websiteMatch": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "websiteSource": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "title": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "categoryName": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "city": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "additionalProperties": true
+  },
+  "views": {
+    "overview": {
+      "title": "LSA providers",
+      "transformation": {
+        "fields": [
+          "position",
+          "name",
+          "category",
+          "rating",
+          "reviewCount",
+          "yearsInBusiness",
+          "phone",
+          "website",
+          "badge",
+          "highlights",
+          "serviceArea",
+          "service",
+          "location",
+          "profileUrl"
+        ]
+      },
+      "display": {
+        "component": "table",
+        "properties": {
+          "position": {
+            "label": "#",
+            "format": "number"
+          },
+          "name": {
+            "label": "Business",
+            "format": "text"
+          },
+          "category": {
+            "label": "Category",
+            "format": "text"
+          },
+          "rating": {
+            "label": "Rating",
+            "format": "number"
+          },
+          "reviewCount": {
+            "label": "Reviews",
+            "format": "number"
+          },
+          "yearsInBusiness": {
+            "label": "Years in business",
+            "format": "number"
+          },
+          "phone": {
+            "label": "Phone",
+            "format": "text"
+          },
+          "badge": {
+            "label": "Badge",
+            "format": "text"
+          },
+          "highlights": {
+            "label": "Highlights",
+            "format": "array"
+          },
+          "serviceArea": {
+            "label": "Serves",
+            "format": "text"
+          },
+          "service": {
+            "label": "Service searched",
+            "format": "text"
+          },
+          "location": {
+            "label": "Location searched",
+            "format": "text"
+          },
+          "profileUrl": {
+            "label": "LSA profile",
+            "format": "link"
+          },
+          "website": {
+            "label": "Website",
+            "format": "link"
+          }
+        }
+      }
+    },
+    "leadAudit": {
+      "title": "Lead Audit feed",
+      "transformation": {
+        "fields": [
+          "name",
+          "website",
+          "domain",
+          "websiteMatch",
+          "phone",
+          "category",
+          "city",
+          "rating",
+          "reviewCount",
+          "yearsInBusiness",
+          "profileUrl"
+        ]
+      },
+      "display": {
+        "component": "table",
+        "properties": {
+          "name": {
+            "label": "Business",
+            "format": "text"
+          },
+          "website": {
+            "label": "Website",
+            "format": "link"
+          },
+          "domain": {
+            "label": "Domain",
+            "format": "text"
+          },
+          "websiteMatch": {
+            "label": "Matched by",
+            "format": "text"
+          },
+          "phone": {
+            "label": "Phone",
+            "format": "text"
+          },
+          "category": {
+            "label": "Category",
+            "format": "text"
+          },
+          "city": {
+            "label": "Serves",
+            "format": "text"
+          },
+          "rating": {
+            "label": "Rating",
+            "format": "number"
+          },
+          "reviewCount": {
+            "label": "Reviews",
+            "format": "number"
+          },
+          "yearsInBusiness": {
+            "label": "Years",
+            "format": "number"
+          },
+          "profileUrl": {
+            "label": "LSA profile",
+            "format": "link"
+          }
+        }
+      }
+    }
+  }
+}
