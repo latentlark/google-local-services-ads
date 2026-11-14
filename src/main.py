@@ -6,7 +6,9 @@ PPE: 'provider' per provider row pushed. Error / empty rows are free. Input prob
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import re
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -14,6 +16,20 @@ from apify import Actor
 
 from .lsa import PAGE, BlockedError, LsaClient, list_url, redact_secrets
 from .website import WebsiteFinder
+
+try:  # glibc only; returns freed heap pages to the OS so long runs stay well under 256 MB
+    _malloc_trim = ctypes.CDLL('libc.so.6').malloc_trim
+except (OSError, AttributeError):
+    _malloc_trim = None
+_last_trim = 0.0
+
+
+def trim_memory() -> None:
+    global _last_trim
+    now = time.monotonic()
+    if _malloc_trim is not None and now - _last_trim > 5:
+        _last_trim = now
+        _malloc_trim(0)
 
 EV_PROVIDER = 'provider'
 MAX_SEARCHES = 200
@@ -167,6 +183,7 @@ async def _run() -> None:
                     return
                 st['searches'] += 1
                 per_search.append({**base, 'providers': len(providers), 'error': None})
+                trim_memory()
                 if not providers:
                     st['empty'] += 1
                     async with push_lock:
