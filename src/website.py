@@ -14,6 +14,7 @@ import asyncio
 import base64
 import html as _html
 import re
+import time
 import urllib.parse
 from typing import Any
 
@@ -42,6 +43,9 @@ DIRECTORY = (
 STOP = {'the', 'and', 'inc', 'llc', 'co', 'company', 'services', 'service', 'of', 'a', 'pllc', 'pc', 'ltd', 'corp',
         'air', 'plumbing', 'conditioning', 'electrical', 'heating', 'cooling', 'roofing', 'law', 'firm', 'group',
         'pros', 'pro', 'home', 'repair', 'hvac', 'electric', 'plumber', 'roofers', 'attorneys', 'lawyers', 'dental'}
+
+
+ENGINE_PAUSE_SECS = 45  # a search engine that failed 8 times in a row is skipped this long
 
 
 def domain_of(url: str | None) -> str | None:
@@ -189,6 +193,7 @@ class WebsiteFinder:
         self.timeout = timeout
         self.requests = 0
         self.strikes: dict[str, int] = {}
+        self.paused_until: dict[str, float] = {}
         self._sc: httpx.AsyncClient | None = None  # shared search client: Yahoo answers 500 to cookie-less hits
         self._warm_lock = asyncio.Lock()
         self._warmed = 0
@@ -250,8 +255,12 @@ class WebsiteFinder:
             ('duckduckgo', 'https://lite.duckduckgo.com/lite/?' + urllib.parse.urlencode({'q': q}), parse_generic),
         ]
         for name, url, parser in engines:
-            if self.strikes.get(name, 0) >= 8:  # engine keeps refusing this run: stop wasting requests on it
-                continue
+            if self.strikes.get(name, 0) >= 8:
+                # The engine keeps refusing: pause it for a while instead of for the rest of the run
+                # (Yahoo often answers 500 in bursts and is the best source when it works).
+                if time.monotonic() < self.paused_until.get(name, 0.0):
+                    continue
+                self.strikes[name] = 5  # probation: 3 more failures pause it again
             for attempt in range(3):
                 r = await self._get(c, url)
                 sk = f"{name}:{r.status_code if r is not None else 'ERR'}"
@@ -263,6 +272,8 @@ class WebsiteFinder:
                         return res, name
                     break
                 self.strikes[name] = self.strikes.get(name, 0) + 1
+                if self.strikes[name] >= 8:
+                    self.paused_until[name] = time.monotonic() + ENGINE_PAUSE_SECS
                 if r is None or r.status_code < 500 or attempt == 2:
                     break
                 await asyncio.sleep(1 + 2 * attempt)

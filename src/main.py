@@ -143,7 +143,7 @@ async def _run() -> None:
         push_lock = asyncio.Lock()
         seen: set[str] = set()
         st = {'charged': 0, 'limit': False, 'dupes': 0, 'failed': 0, 'empty': 0, 'searches': 0, 'reserved': 0,
-              'lookups': 0, 'sites': 0, 'lookupErrors': 0, 'lookupsSkippedTime': 0, 'searchesSkippedTime': 0}
+              'lookups': 0, 'lookupsSaved': 0, 'sites': 0, 'lookupErrors': 0, 'lookupsSkippedTime': 0, 'searchesSkippedTime': 0}
         per_search: list[dict[str, Any]] = []
 
         async def do(service: str, location: str) -> None:
@@ -202,9 +202,7 @@ async def _run() -> None:
                                 site = await asyncio.wait_for(finder.find(p['name'], p.get('phone'), p.get('serviceArea') or location), budget)
                             except Exception:  # noqa: BLE001 - lookup never fails the run
                                 st['lookupErrors'] += 1
-                    if site.get('website'):
-                        st['sites'] += 1
-                    row = {'rowType': 'provider', **base, **p, **site,
+                    row = {'rowType': 'provider', **base, **p, **site, '_looked': do_lookup,
                            'title': p['name'], 'categoryName': p.get('category'), 'city': p.get('serviceArea'),
                            'scrapedAt': now_iso()}
                     if not include_hours:
@@ -217,6 +215,10 @@ async def _run() -> None:
                         if row is None:
                             continue
                         st['reserved'] -= 1
+                        if row.pop('_looked', False):
+                            st['lookupsSaved'] += 1  # counted on saved rows, so cancelled lookups do not skew the ratio
+                            if row.get('website'):
+                                st['sites'] += 1
                         await _push(row, charged_event_name=EV_PROVIDER)
                         st['charged'] += 1
 
@@ -254,8 +256,8 @@ async def _run() -> None:
                    'perSearch': per_search, 'finishedAt': now_iso()}
         await Actor.set_value('SUMMARY', summary)
         msg = f"{st['charged']} Local Services Ads providers from {st['searches']}/{len(pairs)} searches."
-        if st['lookups']:
-            msg += f" Websites found for {st['sites']}/{st['lookups']} looked up."
+        if st['lookupsSaved']:
+            msg += f" Websites found for {st['sites']}/{st['lookupsSaved']} looked up."
         if st['dupes']:
             msg += f" {st['dupes']} duplicates skipped (free)."
         if st['empty']:
