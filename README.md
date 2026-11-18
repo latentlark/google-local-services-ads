@@ -104,6 +104,11 @@ One dataset item per provider (`rowType: "provider"`):
 
 You can chain the steps with Apify **Integrations → Run Actor** on *Run succeeded*.
 
+## Use with Make
+Use the [Make scenario: sync LSA advertisers to Google Sheets](https://eu1.make.com/public/shared-scenario/YnibVsfUSsy/sync-google-local-services-ads-advertise).
+It upserts every advertiser into Google Sheets by `lsaCid` after each run.
+You connect your own Apify and Google accounts.
+
 ## Pricing
 Pay per event:
 - **Actor start:** $0.01 per run (per GB of memory; default 256 MB = one start).
