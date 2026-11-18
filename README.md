@@ -125,7 +125,7 @@ The run also watches its timeout: about 90 seconds before it, new website lookup
 - Google Local Services Ads run mainly in the **US** (some trades in Canada). Non-US locations usually return no providers.
 - Google shows about **20 providers per search**; for more coverage add more ZIPs (neighbouring ZIPs overlap; duplicates are free).
 - The order rotates a little between requests (LSA is an ad auction), so `position` is a snapshot.
-- LSA cards do not list a website, so the Actor searches the web for `name + city` (then `name + phone`) and verifies the top results against the homepage. In tests it found the site for about 75–100% of pros; the rest get `website: null` (never an error). LSA phones are often Google call-tracking numbers, so `phone` matches are rare and `nameOnPage` is the usual proof.
+- LSA cards do not list a website, so the Actor searches the web for `name + city` (then `name + phone`) and verifies the top results against the homepage. In tests on 14 Nov 2026 (build 0.1.15) it found a verified site for 182 of 200 providers (91%) and 266 of 300 (88.7%), with 0 Yahoo errors. Older runs landed in a wider 75-100% band. The rest get `website: null` (never an error, never guessed). LSA phones are often Google call-tracking numbers, so `phone` matches are rare and `nameOnPage` is the usual proof.
 - Website lookup adds about 2–3 s per pro (3 in parallel). Turn it off (`findWebsites: false`) for the fastest runs.
 - Google no longer shows the Guaranteed/Screened badge on most list cards; `badge` is usually `null`.
 
@@ -137,6 +137,22 @@ The run also watches its timeout: about 90 seconds before it, new website lookup
 **Some searches failed.** Google rate-limited the requests. Re-run, lower **Parallel searches**, or set the proxy to RESIDENTIAL with country US. Failed searches are not charged.
 
 **Is this the Google Ads API / LSA API?** No. It reads the public listing page, so you see competitors' ads, not your own account data.
+
+**How is this different from a Google Maps scraper?** This Actor lists only businesses that are paying for Local Services Ads on Google's Local Services page, not ordinary Maps listings. Those advertisers already have an ad budget, which is why agencies use it as a prospect list.
+
+**Are website lookups an extra charge?** No. The provider price ($0.004, or $0.0036 / $0.0032 / $0.0028 on Bronze / Silver / Gold) includes the website lookup. If no convincing site is found, `website` is `null` and the row is still charged as a normal provider row.
+
+**How often do you find the website?** In tests on 14 Nov 2026 (build 0.1.15) the Actor found a verified website for 182 of 200 providers (91%) on one run and 266 of 300 (88.7%) on another, with 0 Yahoo errors. Directories (Yelp, Angi, BBB, Facebook) are never returned.
+
+**Why is `badge` usually empty?** Google no longer shows the Guaranteed or Screened badge on most list cards. In late-2026 tests most cards showed no badge; `badge` is `null` and `badgeCode` keeps Google's raw value.
+
+**Will a failed search or a timeout break my schedule?** No. Bad input and empty or blocked searches end the run SUCCEEDED with a free explanatory row. About 90 seconds before the run timeout, new website lookups stop (providers are still saved, with `website: null`); about 60 seconds before it, no new searches start. Failed and skipped searches are not charged.
+
+**How much does a typical city run cost?** 1 trade x 1 ZIP x 20 providers is about $0.09 ($0.01 start + 20 x $0.004). A 200-provider run with website lookups took about 6 minutes (351 seconds) at 256 MB on 14 Nov 2026. Set **Max cost per run** in Console to cap spend.
+
+**How do I audit these leads or send them to a spreadsheet?** Feed this run's dataset ID into [Google Maps No-Website Leads (Audit & Pitch)](https://apify.com/latentlark/local-lead-audit) as `mapsDatasetId` (the rows already include `title`, `website`, `phone`, `categoryName` and `city`). Or send the dataset to [Google Sheets Export](https://apify.com/latentlark/sheets-export). You can chain both with Apify Integrations on *Run succeeded*.
+
+**How do I watch for new advertisers each week?** Each provider has a stable `lsaCid`. Save the task, schedule it weekly, and keep a history keyed by `lsaCid` (a Google Sheet, n8n, Make or Clay all work). Providers that were not in last week's list are new advertisers. Position can move between runs because LSA is an ad auction, so treat `position` as a snapshot.
 
 ## More from LatentLark
 - [Creator Commerce Competitor Finder (LTK & ShopMy)](https://apify.com/latentlark/creator-commerce-competitor-finder): find which creators promote any brand on LTK and ShopMy, with clicks, product counts and social links, plus new-affiliate alerts. No login.
