@@ -14,6 +14,7 @@ from typing import Any
 
 from apify import Actor
 
+from . import failsafe
 from .lsa import PAGE, BlockedError, LsaClient, list_url, redact_secrets
 from .website import WebsiteFinder
 
@@ -22,6 +23,17 @@ try:  # glibc only; returns freed heap pages to the OS so long runs stay well un
 except (OSError, AttributeError):
     _malloc_trim = None
 _last_trim = 0.0
+
+
+def mem_high(limit: float) -> bool:
+    """True when this process uses more than `limit` of the run's memory, after giving freed heap back to the OS."""
+    f = failsafe.mem_fraction()
+    if f is None or f < limit:
+        return False
+    if _malloc_trim is not None:
+        _malloc_trim(0)
+    f = failsafe.mem_fraction()
+    return f is not None and f >= limit
 
 
 def trim_memory() -> None:
@@ -41,6 +53,8 @@ SMALL_JOB_SOFT_DEADLINE = 210  # s; well inside Apify Store QA's 5-minute limit
 LOOKUP_STOP_BEFORE_SECS = 90   # near the run timeout: keep providers but skip new website lookups
 SEARCH_STOP_BEFORE_SECS = 60   # near the run timeout: start no new searches
 HARD_STOP_BEFORE_SECS = 25     # cancel what is left and end SUCCEEDED with the rows already saved
+MEM_STOP_LOOKUPS = 0.80        # share of run memory: above it, keep providers but skip new website lookups
+MEM_STOP_SEARCHES = 0.88       # above it, start no new searches (an out-of-memory kill would end the run FAILED)
 _pushed = {'n': 0}
 
 
@@ -77,7 +91,7 @@ async def stop(msg: str) -> None:
 
 
 async def main() -> None:
-    async with Actor:
+    async with Actor, failsafe.guard(lambda err: {'rowType': 'error', 'error': f'Unexpected error, nothing more was scraped: {err}', 'scrapedAt': now_iso()}):
         try:
             await _run()
         except Exception as e:  # noqa: BLE001 - safety net: never end FAILED with an empty dataset
@@ -91,7 +105,8 @@ async def main() -> None:
         if not _pushed['n']:
             await _push({'rowType': 'empty', 'error': None, 'scrapedAt': now_iso(),
                          'note': 'No rows were produced (for example, the maximum charge for this run was reached '
-                                 'before the first provider). Nothing was charged for this row.'})
+                                 'before the first provider, or searches were skipped near the time or memory limit; see the status message). '
+                                 'Nothing was charged for this row.'})
 
 
 async def _run() -> None:
@@ -159,7 +174,8 @@ async def _run() -> None:
         push_lock = asyncio.Lock()
         seen: set[str] = set()
         st = {'charged': 0, 'limit': False, 'dupes': 0, 'failed': 0, 'empty': 0, 'searches': 0, 'reserved': 0,
-              'lookups': 0, 'lookupsSaved': 0, 'sites': 0, 'lookupErrors': 0, 'lookupsSkippedTime': 0, 'searchesSkippedTime': 0}
+              'lookups': 0, 'lookupsSaved': 0, 'sites': 0, 'lookupErrors': 0, 'lookupsSkippedTime': 0, 'searchesSkippedTime': 0,
+              'lookupsSkippedMemory': 0, 'searchesSkippedMemory': 0}
         per_search: list[dict[str, Any]] = []
 
         async def do(service: str, location: str) -> None:
@@ -168,6 +184,9 @@ async def _run() -> None:
                     return
                 if secs_left() <= search_stop:
                     st['searchesSkippedTime'] += 1
+                    return
+                if mem_high(MEM_STOP_SEARCHES):
+                    st['searchesSkippedMemory'] += 1
                     return
                 q = build_query(service, location)
                 base = {'service': service, 'location': location, 'query': q, 'searchUrl': list_url(q, 0, client.hl, client.gl)}
@@ -209,6 +228,9 @@ async def _run() -> None:
                         if do_lookup and secs_left() <= lookup_stop:
                             do_lookup = False
                             st['lookupsSkippedTime'] += 1
+                        if do_lookup and mem_high(MEM_STOP_LOOKUPS):
+                            do_lookup = False
+                            st['lookupsSkippedMemory'] += 1
                         if do_lookup:
                             st['lookups'] += 1
                     site = {'website': None, 'domain': None, 'websiteMatch': None, 'websiteSource': None}
@@ -269,6 +291,8 @@ async def _run() -> None:
                    'websiteLookups': st['lookups'], 'websitesFound': st['sites'], 'websiteLookupRequests': finder.requests, 'searchEngineResponses': finder.engine_status,
                    'stoppedByChargeLimit': st['limit'], 'stoppedByTimeLimit': timed_out or bool(st['searchesSkippedTime']),
                    'lookupsSkippedTimeLimit': st['lookupsSkippedTime'], 'searchesSkippedTimeLimit': st['searchesSkippedTime'],
+                   'lookupsSkippedMemory': st['lookupsSkippedMemory'], 'searchesSkippedMemory': st['searchesSkippedMemory'],
+                   'peakMemoryShare': round(failsafe.mem_fraction() or 0, 3),
                    'websiteLookupConcurrency': look_n, 'requests': client.requests, 'responseBytes': client.bytes,
                    'perSearch': per_search, 'finishedAt': now_iso()}
         await Actor.set_value('SUMMARY', summary)
@@ -287,6 +311,10 @@ async def _run() -> None:
             msg += f" {st['lookupsSkippedTime']} website lookups skipped near the run time limit."
         if st['searchesSkippedTime']:
             msg += f" {st['searchesSkippedTime']} searches skipped near the run time limit (free); rerun with a longer timeout."
+        if st['lookupsSkippedMemory']:
+            msg += f" {st['lookupsSkippedMemory']} website lookups skipped to stay within run memory; rerun with more memory to get them."
+        if st['searchesSkippedMemory']:
+            msg += f" {st['searchesSkippedMemory']} searches skipped to stay within run memory (free); rerun with more memory or fewer searches."
         if timed_out:
             msg += ' Stopped early: time limit reached.'
         await Actor.set_status_message(msg, is_terminal=True)
