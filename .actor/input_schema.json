@@ -24,11 +24,11 @@
     "maxProvidersPerSearch": {
       "title": "Max providers per search",
       "type": "integer",
-      "description": "Google shows up to about 20 Local Services Ads per service + location. Lower it for a cheap test.",
+      "description": "Google shows up to about 20 Local Services Ads per service + location. Lower it for a cheap test. The prefilled 10 providers cost about $0.05.",
       "minimum": 1,
       "maximum": 20,
       "default": 20,
-      "prefill": 5
+      "prefill": 10
     },
     "maxProviders": {
       "title": "Max providers in total (optional)",
