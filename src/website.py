@@ -54,6 +54,8 @@ STOP = {'the', 'and', 'inc', 'llc', 'co', 'company', 'services', 'service', 'of'
 
 
 ENGINE_PAUSE_SECS = 45  # a search engine that failed 8 times in a row is skipped this long
+IMPERSONATE = ('safari', 'chrome110', 'chrome')  # tried in this order when result pages come back empty
+EMPTY_ROTATE_AFTER = 3  # empty 200 pages in a row on yahoo/bing before trying the next fingerprint
 
 
 def domain_of(url: str | None) -> str | None:
@@ -206,6 +208,11 @@ class WebsiteFinder:
         self._warm_lock = asyncio.Lock()
         self._warmed = 0
         self.engine_status: dict[str, int] = {}
+        # Browser TLS fingerprint for search engines. curl_cffi's default 'chrome' started getting Yahoo pages
+        # without results and Bing pages without result blocks (29 Dec 2026); rotate when a 200 page has no results.
+        self.impersonate = IMPERSONATE[0]
+        self._empty_streak = 0
+        self._rotations = 0
         self._pc: httpx.AsyncClient | None = None  # shared client for candidate homepages
 
     async def _get(self, c: Any, url: str) -> Any:
@@ -255,7 +262,7 @@ class WebsiteFinder:
                     except Exception:  # noqa: BLE001
                         pass
                 if _CffiSession is not None:
-                    self._sc = _CffiSession(impersonate='chrome', headers=CFFI_HEADERS, timeout=self.timeout,
+                    self._sc = _CffiSession(impersonate=self.impersonate, headers=CFFI_HEADERS, timeout=self.timeout,
                                             allow_redirects=True, max_clients=8)
                 else:
                     self._sc = httpx.AsyncClient(headers=SEARCH_HEADERS, timeout=self.timeout, follow_redirects=True)
@@ -266,6 +273,22 @@ class WebsiteFinder:
                     pass
                 self._warmed += 1
             return self._sc
+
+    async def _rotate_fingerprint(self) -> None:
+        # Switch to the next browser TLS fingerprint and open a fresh search session.
+        async with self._warm_lock:
+            self._rotations += 1
+            self._empty_streak = 0
+            self.impersonate = IMPERSONATE[min(self._rotations, len(IMPERSONATE) - 1)]
+            if self._sc is not None:
+                try:
+                    await self._sc.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                self._sc = None
+            self._warmed = 0
+        k = 'fingerprint:' + self.impersonate
+        self.engine_status[k] = self.engine_status.get(k, 0) + 1
 
     async def close(self) -> None:
         if self._sc is not None:
@@ -296,7 +319,14 @@ class WebsiteFinder:
                     self.strikes[name] = 0
                     res = [u for u in parser(r.text) if name not in (domain_of(u) or '')]
                     if candidates(res):
+                        if name in ('yahoo', 'bing'):
+                            self._empty_streak = 0
                         return res, ('duckduckgo' if name == 'ddglite' else name)
+                    if name in ('yahoo', 'bing') and _CffiSession is not None:
+                        # A 200 page with no usable results can mean the TLS fingerprint is served an empty page.
+                        self._empty_streak += 1
+                        if self._empty_streak >= EMPTY_ROTATE_AFTER and self._rotations < len(IMPERSONATE) - 1:
+                            await self._rotate_fingerprint()
                     break
                 self.strikes[name] = self.strikes.get(name, 0) + 1
                 if self.strikes[name] >= 8:
